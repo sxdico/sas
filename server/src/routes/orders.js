@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
-import { RepairOrder, OrderPart, Product, Sale, SaleItem, InventoryMovement } from '../models.js';
+import { RepairOrder, OrderPart, Product, Sale, SaleItem, InventoryMovement, OrderPayment } from '../models.js';
 import { sequelize } from '../models.js';
 import { authMiddleware, authorize, requireTenantId } from '../middleware/auth.js';
 
@@ -246,6 +246,87 @@ router.delete('/:id/parts/:partId', authorize(['owner', 'technician']), async (r
   } catch (err) {
     await t.rollback();
     console.error('ERROR QUITANDO REFACCION:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ===== ABONOS / PAGOS PARCIALES =====
+// GET /orders/:id/payments -> historial
+router.get('/:id/payments', authorize(['owner', 'technician']), async (req, res) => {
+  const tenantId = requireTenantId(req, res);
+  if (!tenantId) return;
+  const payments = await OrderPayment.findAll({
+    where: { order_id: req.params.id, tenant_id: tenantId },
+    order: [['created_at', 'ASC']],
+  });
+  res.json({ payments });
+});
+
+// POST /orders/:id/payments -> abonar $5, $10, lo que te den
+// Ej: total 20, pagado 10, abona 5 -> pagado 15, resta 5
+router.post('/:id/payments', authorize(['owner', 'technician', 'cashier']), async (req, res) => {
+  const tenantId = requireTenantId(req, res);
+  if (!tenantId) return;
+  const { amount, payment_method = 'efectivo', note = '' } = req.body;
+  const monto = parseFloat(amount) || 0;
+  if (monto <= 0) return res.status(400).json({ error: 'El monto debe ser mayor a 0' });
+
+  const order = await RepairOrder.findOne({ where: { id: req.params.id, tenant_id: tenantId } });
+  if (!order) return res.status(404).json({ error: 'Orden no encontrada' });
+
+  const total = parseFloat(order.total || 0);
+  const pagadoAntes = parseFloat(order.advance_payment || 0);
+  const restaAntes = total - pagadoAntes;
+  if (monto > restaAntes) return res.status(400).json({ error: `Solo restan ${restaAntes.toFixed(2)} por pagar` });
+
+  const pagadoAhora = pagadoAntes + monto;
+  const restaAhora = total - pagadoAhora;
+
+  const t = await sequelize.transaction();
+  try {
+    // 1. Guardar en historial de abonos
+    await OrderPayment.create({
+      id: uuidv4(), tenant_id: tenantId, order_id: order.id,
+      amount: monto, payment_method, note,
+      balance_after: restaAhora,
+      created_by: req.user.id,
+    }, { transaction: t });
+
+    // 2. Registrar la venta en Caja, igual que tu liquidate ya lo hace
+    const count = await Sale.count({ where: { tenant_id: tenantId }, transaction: t });
+    const folioVenta = `V-${String(count + 1).padStart(3, '0')}`;
+    const sale = await Sale.create({
+      id: uuidv4(), tenant_id: tenantId, folio: folioVenta,
+      subtotal: monto, discount: 0, total: monto,
+      payment_method: payment_method || 'efectivo',
+      cash_received: monto, change: 0,
+      user_id: req.user.id, user_name: req.user.name,
+      status: 'completed'
+    }, { transaction: t });
+
+    let anticipoProd = await Product.findOne({ where: { tenant_id: tenantId, sku: 'ANTICIPO' }, transaction: t });
+    if (!anticipoProd) {
+      anticipoProd = await Product.create({
+        id: uuidv4(), tenant_id: tenantId, sku: 'ANTICIPO',
+        name: 'Anticipo Orden Reparacion', sale_price: monto, cost_price: 0, stock: 999999, min_stock: 0,
+      }, { transaction: t });
+    }
+    await SaleItem.create({
+      id: uuidv4(), tenant_id: tenantId, sale_id: sale.id,
+      product_id: anticipoProd.id,
+      name: `Abono Orden ${order.folio} - ${order.customer_name}`,
+      price: monto, quantity: 1, discount: 0,
+    }, { transaction: t });
+
+    // 3. Actualizar lo pagado en la orden
+    order.advance_payment = pagadoAhora;
+    await order.save({ transaction: t });
+
+    await t.commit();
+    res.json({ ok: true, total, pagado: pagadoAhora, resta: restaAhora, pagado_completo: restaAhora <= 0 });
+  } catch (err) {
+    await t.rollback();
+    console.error('ERROR ABONO:', err);
     res.status(500).json({ error: err.message });
   }
 });

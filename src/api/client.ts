@@ -89,6 +89,12 @@ export const orderAPI = {
   removePart: (orderId: string, partId: string) => api.delete(`/orders/${orderId}/parts/${partId}`),
 };
 
+export const orderPaymentAPI = {
+  list: (orderId: string) => api.get(`/orders/${orderId}/payments`),
+  create: (orderId: string, data: { amount: number; payment_method: string; note?: string; cash_received?: number; change?: number }) =>
+    api.post(`/orders/${orderId}/payments`, data),
+};
+
 export const cashAPI = {
   current: () => api.get('/cash/current'),
   open: (opening_amount: number) => api.post('/cash/open', { opening_amount }),

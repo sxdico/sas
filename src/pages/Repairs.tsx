@@ -1,9 +1,11 @@
+// src/pages/RepairsPage.tsx - COMPLETO
 import { useEffect, useState, useMemo } from 'react';
-import { Search, MessageCircle, Image as ImageIcon, Plus, FileText, Eye, Printer, Trash2 } from 'lucide-react';
+import { Search, MessageCircle, Image as ImageIcon, Plus, FileText, Eye, Printer, Trash2, Pencil } from 'lucide-react';
 import { orderAPI, productAPI, evidenciaAPI } from '@/api/client';
-import { estadoConfig, getPagoInfo, goToCaja } from '@/constants/repairOrders';
+import { estadoConfig, getPagoInfo, goToCaja } from '@/constants/RepairOrders';
 import OrderDetailModal from '@/components/OrderDetailModal';
 import CreateOrderModal from '@/components/CreateOrderModal';
+import EditOrderModal from '@/components/EditOrderModal';
 
 export default function RepairsPage({ onNavigate }: { onNavigate?: (page: string) => void }) {
   const [orders, setOrders] = useState<any[]>([]);
@@ -13,6 +15,7 @@ export default function RepairsPage({ onNavigate }: { onNavigate?: (page: string
   const [filtro, setFiltro] = useState('todos');
   const [selected, setSelected] = useState<any>(null);
   const [showCreate, setShowCreate] = useState(false);
+  const [editing, setEditing] = useState<any>(null);
 
   const loadData = async () => {
     setLoading(true);
@@ -51,7 +54,7 @@ export default function RepairsPage({ onNavigate }: { onNavigate?: (page: string
 
   const handleDelete = async (id: string) => {
     if (!confirm('¿Eliminar orden?')) return;
-    try { await orderAPI.delete(id); setSelected(null); loadData(); } catch (e: any) { alert(e.response?.data?.error || 'Error'); }
+    try { await orderAPI.delete(id); setSelected(null); setEditing(null); loadData(); } catch (e: any) { alert(e.response?.data?.error || 'Error'); }
   };
   const handleStatusChange = async (newStatus: string) => {
     if (!selected) return;
@@ -75,6 +78,11 @@ export default function RepairsPage({ onNavigate }: { onNavigate?: (page: string
     localStorage.setItem('pendingAnticipo', JSON.stringify(pending));
     setSelected(null);
     goToCaja(onNavigate);
+  };
+  const handleSavedEdit = async (updated: any) => {
+    setEditing(null);
+    if (selected && selected.id === updated.id) setSelected((prev: any) => ({ ...prev, ...updated }));
+    await loadData();
   };
   const openWhatsApp = (order: any) => {
     const phone = order.customer_phone?.replace(/\D/g, ''); if (!phone) return;
@@ -100,7 +108,6 @@ export default function RepairsPage({ onNavigate }: { onNavigate?: (page: string
         </div>
         <div className="flex gap-2">
           <button className="px-4 py-2 rounded-xl border bg-white text-sm flex items-center gap-2"><FileText className="w-4 h-4"/>Cotizaciones</button>
-          {/* AZUL UNIFICADO IGUAL QUE ORDERS - btn-primary = rgb(37 99 235) */}
           <button onClick={() => setShowCreate(true)} className="btn-primary px-4 py-2 rounded-xl text-sm flex items-center gap-2"><Plus className="w-4 h-4"/>Nueva reparación</button>
         </div>
       </div>
@@ -115,11 +122,11 @@ export default function RepairsPage({ onNavigate }: { onNavigate?: (page: string
                 return (
                   <tr key={r.id} className="border-b last:border-0 hover:bg-ink-50/50">
                     <td className="py-3 px-4"><div className="flex items-center gap-3"><span className={`w-1 h-8 rounded-full ${cfg.border}`} /><span className="text-sm font-semibold">{r.folio}</span></div></td>
-                    <td className="py-3 px-4"><p className="text-sm font-medium truncate max-w-[150px]">{r.customer_name}</p><p className="text-xs text-ink-500">{r.customer_phone||'0'}</p></td>
-                    <td className="py-3 px-4"><p className="text-sm truncate max-w-[200px]">{r.device_brand} {r.device_model}</p><p className="text-xs text-ink-500 uppercase truncate max-w-[200px]">{r.problem_description?.slice(0,35)}</p></td>
+                    <td className="py-3 px-4"><p className="text-sm font-medium truncate max-w-">{r.customer_name}</p><p className="text-xs text-ink-500">{r.customer_phone||'0'}</p></td>
+                    <td className="py-3 px-4"><p className="text-sm truncate max-w-">{r.device_brand} {r.device_model}</p><p className="text-xs text-ink-500 uppercase truncate max-w-">{r.problem_description?.slice(0,35)}</p></td>
                     <td className="py-3 px-4"><span className={`text-xs ${cfg.text}`}>• {cfg.label}</span></td>
                     <td className="py-3 px-4"><span className="text-xs text-ink-400 flex items-center gap-1"><ImageIcon className="w-3.5 h-3.5" />0</span></td>
-                    <td className="py-3 px-4"><div className="flex items-center gap-1.5"><button onClick={()=>setSelected(r)} className="w-8 h-8 rounded-lg bg-ink-100 hover:bg-ink-200 flex items-center justify-center"><Eye className="w-4 h-4" /></button><button onClick={()=>openWhatsApp(r)} className="w-8 h-8 rounded-lg bg-[#22c55e] text-white flex items-center justify-center"><MessageCircle className="w-4 h-4 fill-white" /></button><button onClick={()=>handlePrint(r)} className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center"><Printer className="w-4 h-4" /></button><button onClick={()=>handleDelete(r.id)} className="w-8 h-8 rounded-lg bg-red-50 text-red-600 flex items-center justify-center"><Trash2 className="w-4 h-4" /></button></div></td>
+                    <td className="py-3 px-4"><div className="flex items-center gap-1.5"><button onClick={()=>setSelected(r)} title="Ver detalle" className="w-8 h-8 rounded-lg bg-ink-100 hover:bg-ink-200 flex items-center justify-center"><Eye className="w-4 h-4" /></button><button onClick={()=>setEditing(r)} title="Editar orden" className="w-8 h-8 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-700 flex items-center justify-center"><Pencil className="w-4 h-4" /></button><button onClick={()=>openWhatsApp(r)} className="w-8 h-8 rounded-lg bg-[#22c55e] text-white flex items-center justify-center"><MessageCircle className="w-4 h-4 fill-white" /></button><button onClick={()=>handlePrint(r)} className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center"><Printer className="w-4 h-4" /></button><button onClick={()=>handleDelete(r.id)} className="w-8 h-8 rounded-lg bg-red-50 text-red-600 flex items-center justify-center"><Trash2 className="w-4 h-4" /></button></div></td>
                   </tr>
                 );
               })}
@@ -128,7 +135,8 @@ export default function RepairsPage({ onNavigate }: { onNavigate?: (page: string
         </div>
       </div>
 
-      {selected && <OrderDetailModal order={selected} onClose={()=>setSelected(null)} products={products} onAddPart={handleAddPart} onRemovePart={handleRemovePart} onDelete={handleDelete} onPagarResto={handlePagarResto} onStatusChange={handleStatusChange} />}
+      {selected && <OrderDetailModal order={selected} onClose={()=>setSelected(null)} products={products} onAddPart={handleAddPart} onRemovePart={handleRemovePart} onDelete={handleDelete} onPagarResto={handlePagarResto} onStatusChange={handleStatusChange} onRefresh={loadData} onEdit={(o: any) => setEditing(o)} />}
+      {editing && <EditOrderModal order={editing} onClose={() => setEditing(null)} onSaved={handleSavedEdit} />}
       {showCreate && <CreateOrderModal onClose={() => setShowCreate(false)} onCreate={handleCreateOrder} />}
     </div>
   );

@@ -1,5 +1,5 @@
 import { useState, useMemo, useCallback, useEffect } from 'react';
-import { productAPI, saleAPI, orderAPI, cashAPI } from '@/api/client'
+import { productAPI, saleAPI, orderAPI, cashAPI, orderPaymentAPI } from '@/api/client'
 import { formatCurrency } from '@/utils/permissions';
 import type { Product, Category, Customer, SaleItem, PaymentMethod } from '@/types';
 import {
@@ -23,13 +23,26 @@ interface PendingAnticipo {
   type?: 'anticipo' | 'liquidacion';
 }
 
+interface PendingAbono {
+  folio: string;
+  orderId?: string;
+  customer: string;
+  device?: string;
+  amount: string | number;
+  method?: string;
+  payment_method?: string;
+  note?: string;
+  cash_received?: number;
+  change?: number;
+  type?: 'abono';
+}
+
 export default function POS({ onSaleComplete, onNavigate }: POSProps) {
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [customers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // CAJA
   const [cashSession, setCashSession] = useState<any>(null);
   const [cashSummary, setCashSummary] = useState<any>(null);
   const [showOpenCash, setShowOpenCash] = useState(false);
@@ -46,6 +59,7 @@ export default function POS({ onSaleComplete, onNavigate }: POSProps) {
   const [saleError, setSaleError] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
   const [pendingOrderInfo, setPendingOrderInfo] = useState<PendingAnticipo | null>(null);
+  const [pendingAbonoInfo, setPendingAbonoInfo] = useState<PendingAbono | null>(null);
 
   const goToCorte = () => {
     if (onNavigate) {
@@ -100,6 +114,7 @@ export default function POS({ onSaleComplete, onNavigate }: POSProps) {
 
   const favoriteProducts = useMemo(() => visibleProducts.filter((p: any) => p.favorite), [visibleProducts]);
 
+  // ANTICIPO / LIQUIDACION - igual que antes
   useEffect(() => {
     if (loading) return;
     const pendingRaw = localStorage.getItem('pendingAnticipo');
@@ -107,6 +122,7 @@ export default function POS({ onSaleComplete, onNavigate }: POSProps) {
     try {
       const pending: PendingAnticipo = JSON.parse(pendingRaw);
       setPendingOrderInfo(pending);
+      setPendingAbonoInfo(null);
       const anticipoProduct = products.find((p: any) => p.sku === 'ANTICIPO');
       const prodId = anticipoProduct?.id || `ANTICIPO-${pending.folio}`;
       const isLiquidacion = pending.type === 'liquidacion';
@@ -124,6 +140,47 @@ export default function POS({ onSaleComplete, onNavigate }: POSProps) {
       localStorage.removeItem('pendingAnticipo');
     } catch {}
   }, [products, loading]);
+
+  // ABONO - NUEVO, es lo que te faltaba
+  const loadPendingAbono = useCallback(() => {
+    const raw = localStorage.getItem('pendingAbono');
+    if (!raw) return;
+    try {
+      const pending: PendingAbono = JSON.parse(raw);
+      setPendingAbonoInfo(pending);
+      setPendingOrderInfo(null);
+      setCart([{
+        product_id: `ABONO-${pending.folio}`,
+        name: `Abono Orden ${pending.folio} - ${pending.customer}${pending.device ? ` - ${pending.device}` : ''}`,
+        price: Number(pending.amount),
+        quantity: 1,
+        discount: 0,
+      }]);
+      setPaymentMethod((pending.method as PaymentMethod) || (pending.payment_method as PaymentMethod) || 'efectivo');
+      setCashReceived(String(pending.cash_received || pending.amount));
+      setShowCheckout(true);
+      localStorage.removeItem('pendingAbono');
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (loading) return;
+    loadPendingAbono();
+  }, [products, loading, loadPendingAbono]);
+
+  // Por si el POS ya estaba montado cuando le diste Abonar
+  useEffect(() => {
+    const onFocus = () => loadPendingAbono();
+    const onAbonoEvent = () => { setTimeout(loadPendingAbono, 100); };
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('abono-en-caja' as any, onAbonoEvent);
+    const interval = setInterval(loadPendingAbono, 800);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('abono-en-caja' as any, onAbonoEvent);
+      clearInterval(interval);
+    };
+  }, [loadPendingAbono]);
 
   const subtotal = useMemo(() => cart.reduce((s, i) => s + i.price * i.quantity, 0), [cart]);
   const totalDiscount = useMemo(() => cart.reduce((s, i) => s + i.discount, 0), [cart]);
@@ -150,14 +207,14 @@ export default function POS({ onSaleComplete, onNavigate }: POSProps) {
         if (i.product_id!== id) return i;
         const newQty = i.quantity + delta;
         if (newQty <= 0) return null as any;
-        if (product && newQty > product.stock &&!String(id).startsWith('ANTICIPO')) return i;
+        if (product && newQty > product.stock &&!String(id).startsWith('ANTICIPO') && !String(id).startsWith('ABONO')) return i;
         return {...i, quantity: newQty };
       }).filter(Boolean) as SaleItem[];
     });
   };
 
   const removeFromCart = (id: string) => setCart((prev) => prev.filter((i) => i.product_id!== id));
-  const clearCart = () => { setCart([]); setSelectedCustomer(null); setPendingOrderInfo(null); };
+  const clearCart = () => { setCart([]); setSelectedCustomer(null); setPendingOrderInfo(null); setPendingAbonoInfo(null); };
 
   const handleOpenCash = async () => {
     try {
@@ -173,9 +230,10 @@ export default function POS({ onSaleComplete, onNavigate }: POSProps) {
     setSaleError(null);
     try {
       const isAnticipoSale = cart.some(i => String(i.product_id).startsWith('ANTICIPO') || i.name.toLowerCase().includes('anticipo orden') || i.name.toLowerCase().includes('liquidación orden'));
+      const isAbonoSale = !!pendingAbonoInfo || cart.some(i => String(i.product_id).startsWith('ABONO') || i.name.toLowerCase().includes('abono orden'));
       await saleAPI.create({
         items: cart.map((i) => ({
-          product_id: isAnticipoSale? undefined : i.product_id,
+          product_id: (isAnticipoSale || isAbonoSale)? undefined : i.product_id,
           name: i.name,
           price: i.price,
           quantity: i.quantity,
@@ -189,7 +247,19 @@ export default function POS({ onSaleComplete, onNavigate }: POSProps) {
       if (pendingOrderInfo?.orderId && pendingOrderInfo?.type === 'liquidacion') {
         try { await orderAPI.markPaid(pendingOrderInfo.orderId); } catch (e) { console.error(e); }
       }
-      if (!isAnticipoSale) {
+      // ABONO: registra en historial de pagos de la orden para que salga en OrderDetailModal
+      if (isAbonoSale && pendingAbonoInfo?.orderId) {
+        try {
+          await orderPaymentAPI.create(pendingAbonoInfo.orderId, {
+            amount: Number(pendingAbonoInfo.amount),
+            payment_method: paymentMethod,
+            note: pendingAbonoInfo.note || 'Abono en caja',
+            cash_received: paymentMethod === 'efectivo' ? (parseFloat(cashReceived) || 0) : undefined,
+            change: paymentMethod === 'efectivo' ? change : 0,
+          });
+        } catch (e) { console.error('Error registrando abono en historial', e); }
+      }
+      if (!isAnticipoSale && !isAbonoSale) {
         setProducts((prev) => prev.map((p) => {
           const cartItem = cart.find((i) => i.product_id === p.id);
           if (cartItem) return {...p, stock: Math.max(0, p.stock - cartItem.quantity) };
@@ -202,6 +272,7 @@ export default function POS({ onSaleComplete, onNavigate }: POSProps) {
       setCashReceived('');
       setPaymentMethod('efectivo');
       setPendingOrderInfo(null);
+      setPendingAbonoInfo(null);
       setSaleCompleteMsg(true);
       setTimeout(() => setSaleCompleteMsg(false), 2500);
       await loadData();
@@ -220,6 +291,7 @@ export default function POS({ onSaleComplete, onNavigate }: POSProps) {
   ];
 
   const isAnticipoInCart = cart.some(i => i.name.toLowerCase().includes('anticipo') || i.name.toLowerCase().includes('liquidación'));
+  const isAbonoInCart = !!pendingAbonoInfo || cart.some(i => i.name.toLowerCase().includes('abono orden'));
 
   const expectedInCash = useMemo(() => {
     if (!cashSession) return 0;
@@ -237,7 +309,6 @@ export default function POS({ onSaleComplete, onNavigate }: POSProps) {
 
   return (
     <div className="flex flex-col h-full">
-      {/* TOP BAR - MISMO TAMAÑO Y SEPARACIÓN QUE CORTE DE CAJA */}
       <div className="bg-[#f8fafc] p-3">
         <div className={`flex items-center gap-2 px-4 py-2 rounded-xl border flex-wrap justify-between ${cashSession ? 'bg-green-50 border-green-200' : 'bg-red-50 border-red-200'}`}>
           {cashSession ? (
@@ -344,7 +415,7 @@ export default function POS({ onSaleComplete, onNavigate }: POSProps) {
               {totalDiscount > 0 && <div className="flex justify-between text-sm text-success-600"><span>Descuentos</span><span>-{formatCurrency(totalDiscount)}</span></div>}
               <div className="flex justify-between items-baseline pt-1"><span className="text-sm font-semibold">Total</span><span className="text-3xl font-bold tabular-nums">{formatCurrency(total)}</span></div>
             </div>
-            <button onClick={() => setShowCheckout(true)} disabled={cart.length === 0 || !cashSession} className="btn-primary w-full py-3 text-base"><CreditCard className="w-5 h-5" /> Cobrar {isAnticipoInCart ? (pendingOrderInfo?.type === 'liquidacion' ? 'Liquidación' : 'Anticipo') : ''}</button>
+            <button onClick={() => setShowCheckout(true)} disabled={cart.length === 0 || !cashSession} className="btn-primary w-full py-3 text-base"><CreditCard className="w-5 h-5" /> Cobrar {isAnticipoInCart ? (pendingOrderInfo?.type === 'liquidacion' ? 'Liquidación' : 'Anticipo') : isAbonoInCart ? 'Abono' : ''}</button>
             {!cashSession && <p className="text-xs text-red-600 text-center">Abre caja para cobrar</p>}
           </div>
         </div>
@@ -367,7 +438,7 @@ export default function POS({ onSaleComplete, onNavigate }: POSProps) {
       {showCheckout && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() =>!processing && setShowCheckout(false)}>
           <div className="card w-full max-w-md p-6" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-5"><h2 className="text-xl font-bold">Cobrar {isAnticipoInCart ? (pendingOrderInfo?.type === 'liquidacion' ? 'Liquidación' : 'Anticipo') : 'Venta'}</h2><button onClick={() => setShowCheckout(false)}><X className="w-5 h-5" /></button></div>
+            <div className="flex items-center justify-between mb-5"><h2 className="text-xl font-bold">Cobrar {isAnticipoInCart ? (pendingOrderInfo?.type === 'liquidacion' ? 'Liquidación' : 'Anticipo') : isAbonoInCart ? 'Abono' : 'Venta'}</h2><button onClick={() => setShowCheckout(false)}><X className="w-5 h-5" /></button></div>
             <div className="bg-primary-50 rounded-xl p-4 mb-4 text-center"><p className="text-sm text-ink-500 mb-1">Total a cobrar</p><p className="text-4xl font-bold">{formatCurrency(total)}</p></div>
             <div className="grid grid-cols-4 gap-2 mb-4">
               {paymentMethods.map(({ method, label, icon: Icon }) => (

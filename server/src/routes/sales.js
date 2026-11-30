@@ -42,18 +42,25 @@ router.post('/', authorize(['owner','technician','cashier']), async (req, res) =
     }, { transaction: t });
 
     for (const it of items) {
-      const isAnticipo = !it.product_id || String(it.product_id).startsWith('ANTICIPO') || it.name.toLowerCase().includes('anticipo orden') || it.name.toLowerCase().includes('liquidación orden');
+      const nameLower = String(it.name || '').toLowerCase();
+      // Anticipo, liquidación Y abono ya NO crean producto
+      const isSpecial = !it.product_id
+        || String(it.product_id).startsWith('ANTICIPO')
+        || String(it.product_id).startsWith('ABONO')
+        || nameLower.includes('anticipo orden')
+        || nameLower.includes('liquidación orden')
+        || nameLower.includes('liquidacion orden')
+        || nameLower.includes('abono orden');
 
       let productIdToSave = it.product_id || null;
 
-      if (!isAnticipo && it.product_id) {
+      if (!isSpecial && it.product_id) {
         const prod = await Product.findOne({ where: { id: it.product_id, tenant_id: tenantId }, transaction: t });
         if (!prod) throw new Error(`Producto ${it.name} no encontrado`);
         if (prod.stock < it.quantity) throw new Error(`Stock insuficiente para ${prod.name}`);
         prod.stock -= it.quantity;
         await prod.save({ transaction: t });
 
-        // MOVIMIENTO POR VENTA
         await InventoryMovement.create({
           id: uuidv4(),
           tenant_id: tenantId,
@@ -70,20 +77,9 @@ router.post('/', authorize(['owner','technician','cashier']), async (req, res) =
 
         productIdToSave = prod.id;
       } else {
-        let anticipoProd = await Product.findOne({ where: { tenant_id: tenantId, sku: 'ANTICIPO' }, transaction: t });
-        if (!anticipoProd) {
-          anticipoProd = await Product.create({
-            id: uuidv4(),
-            tenant_id: tenantId,
-            sku: 'ANTICIPO',
-            name: 'Anticipo Orden Reparacion',
-            sale_price: it.price,
-            cost_price: 0,
-            stock: 999999,
-            min_stock: 0,
-          }, { transaction: t });
-        }
-        productIdToSave = anticipoProd.id;
+        // FIX: ya no se crea el producto ANTICIPO
+        // Se guarda la venta sin producto, solo con el nombre
+        productIdToSave = null;
       }
 
       await SaleItem.create({

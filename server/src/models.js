@@ -1,4 +1,3 @@
-
 import { Sequelize, DataTypes, UUIDV4 } from 'sequelize';
 
 const sequelize = new Sequelize(
@@ -89,7 +88,6 @@ export const Customer = sequelize.define('Customer', {
   email: { type: DataTypes.STRING(200) },
   credit_balance: { type: DataTypes.DECIMAL(10, 2), defaultValue: 0 },
   total_purchases: { type: DataTypes.DECIMAL(10, 2), defaultValue: 0 },
-  // --- NUEVOS CAMPOS CLIENTES FRECUENTES ---
   notes: { type: DataTypes.TEXT, allowNull: true },
   is_frequent: { type: DataTypes.BOOLEAN, defaultValue: false },
   send_welcome: { type: DataTypes.BOOLEAN, defaultValue: false },
@@ -137,7 +135,7 @@ export const RepairOrder = sequelize.define('RepairOrder', {
   delivered_at: { type: DataTypes.DATE, allowNull: true },
   advance_payment: { type: DataTypes.DECIMAL(10, 2), defaultValue: 0 },
   payment_method_anticipo: { type: DataTypes.STRING(20), defaultValue: 'efectivo' },
-  lock_type: { 
+  lock_type: {
     type: DataTypes.ENUM('Sin bloqueo','Patrón','PIN','Contraseña','Cuenta Google','iCloud','MDM','Otro'),
     defaultValue: 'Sin bloqueo'
   },
@@ -150,7 +148,6 @@ export const RepairOrder = sequelize.define('RepairOrder', {
   warranty_unit: { type: DataTypes.ENUM('Días','Meses'), defaultValue: 'Días' },
   warranty_ends_at: { type: DataTypes.DATE, allowNull: true },
   promised_at: { type: DataTypes.DATE, allowNull: true },
-  // ===== CAMPOS QUE FALTABAN - RESTAURADOS =====
   priority: { type: DataTypes.ENUM('baja','normal','alta','urgente','garantia'), defaultValue: 'normal' },
   imei: { type: DataTypes.STRING(30), allowNull: true },
   device_color: { type: DataTypes.STRING(100), allowNull: true },
@@ -165,6 +162,17 @@ export const OrderPart = sequelize.define('OrderPart', {
   quantity: { type: DataTypes.INTEGER, allowNull: false },
   unit_cost: { type: DataTypes.DECIMAL(10, 2), allowNull: false },
 }, { tableName: 'order_parts', createdAt: 'created_at', updatedAt: false });
+
+export const OrderPayment = sequelize.define('OrderPayment', {
+  id: { type: DataTypes.UUID, defaultValue: UUIDV4, primaryKey: true },
+  tenant_id: { type: DataTypes.UUID, allowNull: false },
+  order_id: { type: DataTypes.UUID, allowNull: false },
+  amount: { type: DataTypes.DECIMAL(10, 2), allowNull: false },
+  payment_method: { type: DataTypes.STRING(50), defaultValue: 'efectivo' },
+  note: { type: DataTypes.STRING(255), allowNull: true },
+  balance_after: { type: DataTypes.DECIMAL(10, 2), allowNull: false },
+  created_by: { type: DataTypes.UUID, allowNull: true },
+}, { tableName: 'order_payments', createdAt: 'created_at', updatedAt: 'updated_at' });
 
 export const Sale = sequelize.define('Sale', {
   id: { type: DataTypes.UUID, defaultValue: UUIDV4, primaryKey: true },
@@ -304,6 +312,10 @@ RepairOrder.belongsTo(User, { foreignKey: 'technician_id', as: 'technician' });
 RepairOrder.hasMany(OrderPart, { foreignKey: 'order_id', as: 'OrderParts' });
 OrderPart.belongsTo(RepairOrder, { foreignKey: 'order_id' });
 OrderPart.belongsTo(Product, { foreignKey: 'product_id' });
+RepairOrder.hasMany(OrderPayment, { foreignKey: 'order_id', as: 'payments', constraints: false });
+OrderPayment.belongsTo(RepairOrder, { foreignKey: 'order_id', constraints: false });
+Tenant.hasMany(OrderPayment, { foreignKey: 'tenant_id', constraints: false });
+OrderPayment.belongsTo(Tenant, { foreignKey: 'tenant_id', constraints: false });
 Tenant.hasMany(Sale, { foreignKey: 'tenant_id' });
 Sale.belongsTo(Tenant, { foreignKey: 'tenant_id' });
 Sale.belongsTo(Customer, { foreignKey: 'customer_id' });
